@@ -1,0 +1,273 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+
+class BlePrinterDevice {
+  final String id;
+  final String name;
+
+  BlePrinterDevice({
+    required this.id,
+    required this.name,
+  });
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'name': name,
+      'description': id,
+    };
+  }
+}
+
+class BlePrinterService {
+  BluetoothDevice? _device;
+  BluetoothCharacteristic? _writeCharacteristic;
+
+  bool get isConnected =>
+      _device != null;
+
+  Future<List<BlePrinterDevice>> scan({
+    Duration timeout =
+        const Duration(seconds: 5),
+  }) async {
+    final List<BlePrinterDevice> printers =
+        [];
+
+    final Map<String, BluetoothDevice>
+        devices = {};
+
+    final subscription =
+        FlutterBluePlus.scanResults.listen(
+      (results) {
+        for (final result in results) {
+          final device = result.device;
+
+          final name = result
+                  .advertisementData
+                  .advName
+                  .isNotEmpty
+              ? result
+                  .advertisementData
+                  .advName
+              : device.platformName;
+
+          if (name.isEmpty) {
+            continue;
+          }
+
+          devices[
+              device.remoteId.str] = device;
+        }
+      },
+    );
+
+    try {
+      await FlutterBluePlus.startScan(
+        timeout: timeout,
+      );
+
+      await Future.delayed(
+        timeout,
+      );
+    } finally {
+      await FlutterBluePlus.stopScan();
+      await subscription.cancel();
+    }
+
+    for (final device in devices.values) {
+      final name =
+          device.platformName;
+
+      printers.add(
+        BlePrinterDevice(
+          id: device.remoteId.str,
+          name: name.isNotEmpty
+              ? name
+              : 'Unknown BLE Device',
+        ),
+      );
+    }
+
+    return printers;
+  }
+
+  Future<void> connect(
+    String deviceId,
+  ) async {
+    final device =
+        BluetoothDevice.fromId(
+      deviceId,
+    );
+
+    print(
+      'BLE connect => ${device.remoteId.str}',
+    );
+
+    await device.connect(
+      timeout: const Duration(
+        seconds: 10,
+      ),
+      autoConnect: false,
+      license: License.free,
+    );
+
+    _device = device;
+
+    print(
+      'BLE connected => ${device.remoteId.str}',
+    );
+
+    final services =
+        await device.discoverServices();
+
+    print(
+      'BLE services found: ${services.length}',
+    );
+
+    BluetoothCharacteristic?
+        writable;
+
+    for (final service in services) {
+      print(
+        'SERVICE => ${service.uuid}',
+      );
+
+      for (final characteristic
+          in service.characteristics) {
+        print(
+          '  CHARACTERISTIC => '
+          '${characteristic.uuid} '
+          'read=${characteristic.properties.read} '
+          'write=${characteristic.properties.write} '
+          'writeWithoutResponse=${characteristic.properties.writeWithoutResponse} '
+          'notify=${characteristic.properties.notify}',
+        );
+
+        if (writable == null &&
+            (characteristic
+                    .properties.write ||
+                characteristic.properties
+                    .writeWithoutResponse)) {
+          writable = characteristic;
+        }
+      }
+    }
+
+    if (writable == null) {
+      await disconnect();
+
+      throw Exception(
+        'Tidak ditemukan BLE characteristic untuk write printer',
+      );
+    }
+
+    _writeCharacteristic =
+        writable;
+
+    print(
+      'BLE WRITE CHARACTERISTIC => ${writable.uuid}',
+    );
+  }
+
+  Future<void> disconnect() async {
+    final device = _device;
+
+    _writeCharacteristic = null;
+    _device = null;
+
+    if (device != null) {
+      try {
+        await device.disconnect();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> printText(
+    String text,
+  ) async {
+    final characteristic =
+        _writeCharacteristic;
+  
+    if (characteristic == null) {
+      throw Exception(
+        'Printer BLE belum terhubung',
+      );
+    }
+  
+    final normalizedText = text
+        .replaceAll('\u00A0', ' ')
+        .replaceAll('\u2013', '-')
+        .replaceAll('\u2014', '-')
+        .replaceAll('\u2018', "'")
+        .replaceAll('\u2019', "'")
+        .replaceAll('\u201C', '"')
+        .replaceAll('\u201D', '"');
+  
+    final bytes = <int>[
+      0x1B,
+      0x40,
+      ...utf8.encode(normalizedText),
+      0x0A,
+      0x0A,
+      0x0A,
+    ];
+  
+    print(
+      'BLE print text bytes=${bytes.length}',
+    );
+  
+    await _writeBytes(
+      characteristic,
+      bytes,
+    );
+  }
+
+  Future<void> _writeBytes(
+    BluetoothCharacteristic characteristic,
+    List<int> bytes,
+  ) async {
+    final int mtu = _device?.mtuNow ?? 23;
+  
+    final int chunkSize = min(
+      500,
+      max(20, mtu - 3),
+    );
+  
+    print(
+      'BLE write bytes=${bytes.length}, '
+      'mtu=$mtu, '
+      'chunkSize=$chunkSize',
+    );
+  
+    for (
+      int offset = 0;
+      offset < bytes.length;
+      offset += chunkSize
+    ) {
+      final int end = min(
+        offset + chunkSize,
+        bytes.length,
+      );
+  
+      final chunk = bytes.sublist(
+        offset,
+        end,
+      );
+  
+      print(
+        'BLE write chunk: '
+        '$offset-$end '
+        '(${chunk.length} bytes)',
+      );
+  
+      await characteristic.write(
+        chunk,
+        withoutResponse:
+            characteristic.properties.writeWithoutResponse &&
+            !characteristic.properties.write,
+      );
+    }
+  }
+}
