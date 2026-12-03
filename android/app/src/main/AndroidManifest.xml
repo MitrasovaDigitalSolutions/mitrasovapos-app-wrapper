@@ -24,7 +24,7 @@
         android:name="android.permission.BLUETOOTH_CONNECT" />
 
     <application
-        android:label="mitrasovapos_wrapper"
+        android:label="MSDS POS"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
 

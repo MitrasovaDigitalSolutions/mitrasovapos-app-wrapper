@@ -28,7 +28,7 @@ class MitrasovaPOSApp extends StatelessWidget {
   ) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'LattePOS',
+      title: 'MSDS POS',
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(
           seedColor: Colors.blue,
