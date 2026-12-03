@@ -264,6 +264,115 @@ class BlePrinterService {
     }
   }
 
+  List<int> _encodeStyledReceiptBytes(
+    String text,
+  ) {
+    final normalizedText = text
+        .replaceAll('\r\n', '\n')
+        .replaceAll('\r', '\n')
+        .replaceAll('\u00A0', ' ')
+        .replaceAll('\u2013', '-')
+        .replaceAll('\u2014', '-')
+        .replaceAll('\u2018', "'")
+        .replaceAll('\u2019', "'")
+        .replaceAll('\u201C', '"')
+        .replaceAll('\u201D', '"');
+
+    final bytes = <int>[
+      // ESC @ - Reset printer
+      0x1B, 0x40,
+      // ESC 3 22 - Spasi baris rapat untuk Font B
+      0x1B, 0x33, 0x16,
+      // Font B (9x17, ~40 kolom) sebagai default agar ringkas seperti cetak Web
+      0x1B, 0x4D, 0x01,
+      0x1B, 0x21, 0x01,
+      // Margin atas 1 baris ringkas agar tidak terlalu boros kertas
+      0x0A,
+    ];
+
+    final lines = normalizedText.split('\n');
+
+    for (final rawLine in lines) {
+      if (rawLine.startsWith('[[TITLE]]')) {
+        final content = rawLine.substring(9);
+        bytes.addAll([
+          0x1B, 0x61, 0x01, // Center
+          0x1B, 0x33, 0x1C, // Line spacing 28 dots
+          0x1B, 0x4D, 0x00, // Font A
+          0x1B, 0x21, 0x08, // Font A + Bold
+          0x1B, 0x45, 0x01, // Emphasized ON
+          ...utf8.encode(content),
+          0x0A,
+        ]);
+      } else if (rawLine.startsWith('[[TOTAL]]')) {
+        final content = rawLine.substring(9);
+        bytes.addAll([
+          0x1B, 0x61, 0x00, // Left
+          0x1B, 0x33, 0x1C, // Line spacing 28 dots
+          0x1B, 0x4D, 0x00, // Font A
+          0x1B, 0x21, 0x08, // Font A + Bold
+          0x1B, 0x45, 0x01, // Emphasized ON
+          ...utf8.encode(content),
+          0x0A,
+        ]);
+      } else if (rawLine.startsWith('[[CB]]')) {
+        final content = rawLine.substring(6);
+        bytes.addAll([
+          0x1B, 0x61, 0x01, // Center
+          0x1B, 0x33, 0x16, // Line spacing 22 dots
+          0x1B, 0x4D, 0x01, // Font B
+          0x1B, 0x21, 0x09, // Font B + Bold
+          0x1B, 0x45, 0x01, // Emphasized ON
+          ...utf8.encode(content),
+          0x0A,
+        ]);
+      } else if (rawLine.startsWith('[[C]]')) {
+        final content = rawLine.substring(5);
+        bytes.addAll([
+          0x1B, 0x61, 0x01, // Center
+          0x1B, 0x33, 0x16, // Line spacing 22 dots
+          0x1B, 0x4D, 0x01, // Font B
+          0x1B, 0x21, 0x01, // Font B Normal
+          0x1B, 0x45, 0x00, // Emphasized OFF
+          ...utf8.encode(content),
+          0x0A,
+        ]);
+      } else if (rawLine.startsWith('[[B]]')) {
+        final content = rawLine.substring(5);
+        bytes.addAll([
+          0x1B, 0x61, 0x00, // Left
+          0x1B, 0x33, 0x16, // Line spacing 22 dots
+          0x1B, 0x4D, 0x01, // Font B
+          0x1B, 0x21, 0x09, // Font B + Bold
+          0x1B, 0x45, 0x01, // Emphasized ON
+          ...utf8.encode(content),
+          0x0A,
+        ]);
+      } else {
+        bytes.addAll([
+          0x1B, 0x61, 0x00, // Left
+          0x1B, 0x33, 0x16, // Line spacing 22 dots
+          0x1B, 0x4D, 0x01, // Font B
+          0x1B, 0x21, 0x01, // Font B Normal
+          0x1B, 0x45, 0x00, // Emphasized OFF
+          ...utf8.encode(rawLine),
+          0x0A,
+        ]);
+      }
+    }
+
+    // Reset alignment/style lalu beri feed bawah agar footer aman dari tear bar
+    bytes.addAll([
+      0x1B, 0x61, 0x00,
+      0x1B, 0x45, 0x00,
+      0x1B, 0x4D, 0x01,
+      0x1B, 0x33, 0x16,
+      0x0A, 0x0A, 0x0A, 0x0A,
+    ]);
+
+    return bytes;
+  }
+
   Future<void> printText(
     String text, {
     String? deviceId,
@@ -277,25 +386,9 @@ class BlePrinterService {
       );
     }
 
-    final normalizedText = text
-        .replaceAll('\u00A0', ' ')
-        .replaceAll('\u2013', '-')
-        .replaceAll('\u2014', '-')
-        .replaceAll('\u2018', "'")
-        .replaceAll('\u2019', "'")
-        .replaceAll('\u201C', '"')
-        .replaceAll('\u201D', '"');
-
-    final bytes = <int>[
-      0x1B,
-      0x40,
-      // Margin atas supaya baris pertama tidak terpotong tear bar.
-      ...utf8.encode('\n\n\n'),
-      ...utf8.encode(normalizedText),
-      0x0A,
-      0x0A,
-      0x0A,
-    ];
+    final bytes = _encodeStyledReceiptBytes(
+      text,
+    );
 
     print(
       'BLE print text bytes=${bytes.length}',
