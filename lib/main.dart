@@ -1,9 +1,15 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'services/ble_printer_service.dart';
+
+const String posUrl = String.fromEnvironment(
+  'POS_URL',
+  defaultValue: 'https://apotek-mitrasova.vercel.app',
+);
 
 void main() {
   runApp(
@@ -51,6 +57,9 @@ class _WebViewPageState
   final BlePrinterService _printerService =
       BlePrinterService();
 
+  bool _hasError = false;
+  String _errorMessage = '';
+
   @override
   void initState() {
     super.initState();
@@ -73,6 +82,13 @@ class _WebViewPageState
             debugPrint(
               'Page started: $url',
             );
+
+            if (_hasError) {
+              setState(() {
+                _hasError = false;
+                _errorMessage = '';
+              });
+            }
           },
           onPageFinished: (url) {
             debugPrint(
@@ -83,12 +99,21 @@ class _WebViewPageState
             debugPrint(
               'WebView error: ${error.description}',
             );
+
+            if (error.isForMainFrame != false &&
+                mounted) {
+              setState(() {
+                _hasError = true;
+                _errorMessage =
+                    error.description;
+              });
+            }
           },
         ),
       )
       ..loadRequest(
         Uri.parse(
-          'https://devdemomulti.mitrasovapos.web.id',
+          posUrl,
         ),
       );
   }
@@ -96,6 +121,8 @@ class _WebViewPageState
   Future<void> _handleMessage(
     String message,
   ) async {
+    String requestId = '';
+
     try {
       final Map<String, dynamic> data =
           jsonDecode(message);
@@ -103,7 +130,7 @@ class _WebViewPageState
       final String action =
           data['action']?.toString() ?? '';
 
-      final String requestId =
+      requestId =
           data['requestId']?.toString() ?? '';
 
       final dynamic payload =
@@ -152,6 +179,14 @@ class _WebViewPageState
       debugPrint(
         'Bridge error: $e',
       );
+
+      if (requestId.isNotEmpty) {
+        await _sendResponse(
+          requestId: requestId,
+          success: false,
+          message: e.toString(),
+        );
+      }
     }
   }
 
@@ -256,7 +291,7 @@ class _WebViewPageState
         'BLE connecting => $printer',
       );
 
-      await _printerService.connect(
+      await _printerService.ensureConnected(
         printer,
       );
 
@@ -346,16 +381,10 @@ class _WebViewPageState
         'PRINT PRINTER => "$printer"',
       );
 
-      // Connect jika belum terhubung.
-      if (!_printerService.isConnected) {
-        debugPrint(
-          'Printer belum connected, connecting...',
-        );
-
-        await _printerService.connect(
-          printer,
-        );
-      }
+      // Connect / pindah printer kalau device berubah.
+      await _printerService.ensureConnected(
+        printer,
+      );
 
       // HTML -> PLAIN TEXT
       final String plainText =
@@ -506,14 +535,85 @@ class _WebViewPageState
         );
   }
 
+  Future<void> _reload() async {
+    setState(() {
+      _hasError = false;
+      _errorMessage = '';
+    });
+
+    await controller.loadRequest(
+      Uri.parse(posUrl),
+    );
+  }
+
+  Widget _buildErrorView() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.wifi_off,
+              size: 48,
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Gagal memuat aplikasi',
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _errorMessage,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 12,
+              ),
+            ),
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed: _reload,
+              child: const Text('Coba Lagi'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(
     BuildContext context,
   ) {
-    return Scaffold(
-      body: SafeArea(
-        child: WebViewWidget(
-          controller: controller,
+    if (_hasError) {
+      return Scaffold(
+        body: SafeArea(
+          child: _buildErrorView(),
+        ),
+      );
+    }
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) async {
+        if (didPop) {
+          return;
+        }
+
+        if (await controller.canGoBack()) {
+          await controller.goBack();
+        } else {
+          SystemNavigator.pop();
+        }
+      },
+      child: Scaffold(
+        body: SafeArea(
+          child: WebViewWidget(
+            controller: controller,
+          ),
         ),
       ),
     );

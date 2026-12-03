@@ -28,6 +28,17 @@ class BlePrinterService {
   bool get isConnected =>
       _device != null;
 
+  Future<void> ensureConnected(
+    String deviceId,
+  ) async {
+    if (_device?.remoteId.str == deviceId) {
+      return;
+    }
+
+    await disconnect();
+    await connect(deviceId);
+  }
+
   Future<List<BlePrinterDevice>> scan({
     Duration timeout =
         const Duration(seconds: 5),
@@ -169,6 +180,11 @@ class BlePrinterService {
     print(
       'BLE WRITE CHARACTERISTIC => ${writable.uuid}',
     );
+
+    // Beri waktu printer siap sebelum chunk pertama dikirim.
+    await Future.delayed(
+      const Duration(milliseconds: 300),
+    );
   }
 
   Future<void> disconnect() async {
@@ -208,6 +224,8 @@ class BlePrinterService {
     final bytes = <int>[
       0x1B,
       0x40,
+      // Margin atas supaya baris pertama tidak terpotong tear bar.
+      ...utf8.encode('\n\n\n'),
       ...utf8.encode(normalizedText),
       0x0A,
       0x0A,
