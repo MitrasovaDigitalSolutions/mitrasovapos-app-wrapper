@@ -386,9 +386,10 @@ class _WebViewPageState
         printer,
       );
 
-      // HTML -> PLAIN TEXT
-      final String plainText =
-          _htmlToPlainText(text);
+      // Hanya konversi HTML -> plain text jika payload memang HTML.
+      final String plainText = _looksLikeHtml(text)
+          ? _htmlToPlainText(text)
+          : text;
 
       debugPrint(
         'BLE print text:\n$plainText',
@@ -397,6 +398,7 @@ class _WebViewPageState
       // Kirim plain text langsung ke BLE.
       await _printerService.printText(
         plainText,
+        deviceId: printer,
       );
 
       debugPrint(
@@ -421,6 +423,13 @@ class _WebViewPageState
         message: e.toString(),
       );
     }
+  }
+
+  bool _looksLikeHtml(String text) {
+    return RegExp(
+      r'<(?:!doctype|html|head|body|div|p|br|table|tr|td|span|style)\b',
+      caseSensitive: false,
+    ).hasMatch(text);
   }
 
   String _htmlToPlainText(

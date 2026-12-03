@@ -26,12 +26,16 @@ class BlePrinterService {
   BluetoothCharacteristic? _writeCharacteristic;
 
   bool get isConnected =>
-      _device != null;
+      _device != null &&
+      _device!.isConnected &&
+      _writeCharacteristic != null;
 
   Future<void> ensureConnected(
     String deviceId,
   ) async {
-    if (_device?.remoteId.str == deviceId) {
+    if (_device?.remoteId.str == deviceId &&
+        _device!.isConnected &&
+        _writeCharacteristic != null) {
       return;
     }
 
@@ -48,6 +52,8 @@ class BlePrinterService {
 
     final Map<String, BluetoothDevice>
         devices = {};
+    final Map<String, String>
+        deviceNames = {};
 
     final subscription =
         FlutterBluePlus.scanResults.listen(
@@ -70,6 +76,8 @@ class BlePrinterService {
 
           devices[
               device.remoteId.str] = device;
+          deviceNames[
+              device.remoteId.str] = name;
         }
       },
     );
@@ -89,7 +97,8 @@ class BlePrinterService {
 
     for (final device in devices.values) {
       final name =
-          device.platformName;
+          deviceNames[device.remoteId.str] ??
+              device.platformName;
 
       printers.add(
         BlePrinterDevice(
@@ -201,17 +210,18 @@ class BlePrinterService {
   }
 
   Future<void> printText(
-    String text,
-  ) async {
+    String text, {
+    String? deviceId,
+  }) async {
     final characteristic =
         _writeCharacteristic;
-  
+
     if (characteristic == null) {
       throw Exception(
         'Printer BLE belum terhubung',
       );
     }
-  
+
     final normalizedText = text
         .replaceAll('\u00A0', ' ')
         .replaceAll('\u2013', '-')
@@ -220,7 +230,7 @@ class BlePrinterService {
         .replaceAll('\u2019', "'")
         .replaceAll('\u201C', '"')
         .replaceAll('\u201D', '"');
-  
+
     final bytes = <int>[
       0x1B,
       0x40,
@@ -231,15 +241,39 @@ class BlePrinterService {
       0x0A,
       0x0A,
     ];
-  
+
     print(
       'BLE print text bytes=${bytes.length}',
     );
-  
-    await _writeBytes(
-      characteristic,
-      bytes,
-    );
+
+    try {
+      await _writeBytes(
+        characteristic,
+        bytes,
+      );
+    } catch (e) {
+      if (deviceId == null || deviceId.isEmpty) {
+        rethrow;
+      }
+
+      print(
+        'BLE write failed ($e), retrying reconnect => $deviceId',
+      );
+
+      await disconnect();
+      await connect(deviceId);
+
+      final retryCharacteristic =
+          _writeCharacteristic;
+      if (retryCharacteristic == null) {
+        rethrow;
+      }
+
+      await _writeBytes(
+        retryCharacteristic,
+        bytes,
+      );
+    }
   }
 
   Future<void> _writeBytes(
