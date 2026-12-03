@@ -113,9 +113,34 @@ class BlePrinterService {
     return printers;
   }
 
+  Future<void> _connectOnce(
+    BluetoothDevice device,
+  ) async {
+    await device.connect(
+      timeout: const Duration(
+        seconds: 15,
+      ),
+      mtu: null,
+      autoConnect: false,
+      license: License.free,
+    );
+  }
+
   Future<void> connect(
     String deviceId,
   ) async {
+    final adapterState =
+        await FlutterBluePlus.adapterState.first;
+    if (adapterState != BluetoothAdapterState.on) {
+      throw Exception(
+        'Bluetooth HP belum aktif. Silakan nyalakan Bluetooth terlebih dahulu.',
+      );
+    }
+
+    if (FlutterBluePlus.isScanningNow) {
+      await FlutterBluePlus.stopScan();
+    }
+
     final device =
         BluetoothDevice.fromId(
       deviceId,
@@ -125,13 +150,40 @@ class BlePrinterService {
       'BLE connect => ${device.remoteId.str}',
     );
 
-    await device.connect(
-      timeout: const Duration(
-        seconds: 10,
-      ),
-      autoConnect: false,
-      license: License.free,
+    try {
+      await _connectOnce(device);
+    } catch (firstError) {
+      print(
+        'BLE first connect failed ($firstError), quick scanning before retry => $deviceId',
+      );
+
+      try {
+        await FlutterBluePlus.startScan(
+          timeout: const Duration(seconds: 3),
+        );
+        await Future.delayed(
+          const Duration(seconds: 3),
+        );
+      } finally {
+        await FlutterBluePlus.stopScan();
+      }
+
+      await Future.delayed(
+        const Duration(milliseconds: 300),
+      );
+
+      await _connectOnce(device);
+    }
+
+    await Future.delayed(
+      const Duration(milliseconds: 300),
     );
+
+    if (!device.isConnected) {
+      throw Exception(
+        'Koneksi BLE terputus sebelum layanan printer ditemukan',
+      );
+    }
 
     _device = device;
 
@@ -206,6 +258,9 @@ class BlePrinterService {
       try {
         await device.disconnect();
       } catch (_) {}
+      await Future.delayed(
+        const Duration(milliseconds: 400),
+      );
     }
   }
 
@@ -293,6 +348,10 @@ class BlePrinterService {
       'chunkSize=$chunkSize',
     );
   
+    final bool withoutResponse =
+        characteristic.properties.writeWithoutResponse &&
+        !characteristic.properties.write;
+
     for (
       int offset = 0;
       offset < bytes.length;
@@ -316,10 +375,14 @@ class BlePrinterService {
   
       await characteristic.write(
         chunk,
-        withoutResponse:
-            characteristic.properties.writeWithoutResponse &&
-            !characteristic.properties.write,
+        withoutResponse: withoutResponse,
       );
+
+      if (withoutResponse && end < bytes.length) {
+        await Future.delayed(
+          const Duration(milliseconds: 15),
+        );
+      }
     }
   }
 }
