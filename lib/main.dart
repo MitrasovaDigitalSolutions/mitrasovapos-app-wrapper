@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'services/ble_printer_service.dart';
-import 'services/escpos_text_formatter.dart';
 
 const String posUrl = String.fromEnvironment(
   'POS_URL',
@@ -364,9 +363,6 @@ class _WebViewPageState
       final String? text =
           payload['text']?.toString();
 
-      final dynamic receiptData =
-          payload['receiptData'];
-
       if (printer == null ||
           printer.isEmpty) {
         throw Exception(
@@ -374,11 +370,8 @@ class _WebViewPageState
         );
       }
 
-      final bool hasStructuredReceipt =
-          receiptData is Map;
-
-      if (!hasStructuredReceipt &&
-          (text == null || text.isEmpty)) {
+      if (text == null ||
+          text.isEmpty) {
         throw Exception(
           'Receipt text tidak diberikan',
         );
@@ -388,45 +381,25 @@ class _WebViewPageState
         'PRINT PRINTER => "$printer"',
       );
 
-      // Kunci urutan cetak dengan mutex lalu cetak Native ESC/POS Text 32-kolom
-      // (Pure 7-bit ASCII: cepat < 1 detik, 0% risiko huruf China).
-      await _printerService.runExclusive(() async {
-        final ActivePrinterTransport transport =
-            await _printerService.ensureConnected(
-          printer,
-        );
+      // Connect / pindah printer kalau device berubah.
+      await _printerService.ensureConnected(
+        printer,
+      );
 
-        if (hasStructuredReceipt) {
-          final bytes = EscPosTextFormatter.formatPayload(
-            Map<String, dynamic>.from(receiptData),
-          );
+      // Hanya konversi HTML -> plain text jika payload memang HTML.
+      final String plainText = _looksLikeHtml(text)
+          ? _htmlToPlainText(text)
+          : text;
 
-          debugPrint(
-            'ESC/POS text print (${transport.name}): bytes=${bytes.length}',
-          );
+      debugPrint(
+        'BLE print text:\n$plainText',
+      );
 
-          await _printerService.printRawBytes(
-            bytes,
-            deviceId: printer,
-          );
-        } else {
-          // Hanya konversi HTML -> plain text jika payload memang HTML.
-          final String plainText = _looksLikeHtml(text!)
-              ? _htmlToPlainText(text)
-              : text;
-
-          final bytes = EscPosTextFormatter.formatTaggedText(plainText);
-
-          debugPrint(
-            'ESC/POS tagged print (${transport.name}): bytes=${bytes.length}',
-          );
-
-          await _printerService.printRawBytes(
-            bytes,
-            deviceId: printer,
-          );
-        }
-      });
+      // Kirim plain text langsung ke BLE.
+      await _printerService.printText(
+        plainText,
+        deviceId: printer,
+      );
 
       debugPrint(
         'BLE print success',
