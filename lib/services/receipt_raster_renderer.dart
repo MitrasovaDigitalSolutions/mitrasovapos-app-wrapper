@@ -53,13 +53,6 @@ class ReceiptRasterRenderer {
     height: 1.25,
   );
 
-  static const TextStyle _bahanStyle = TextStyle(
-    color: _inkColor,
-    fontSize: 15.0,
-    fontWeight: FontWeight.w500,
-    height: 1.25,
-  );
-
   static const TextStyle _depositStoreStyle = TextStyle(
     color: _inkColor,
     fontSize: 22.0,
@@ -237,57 +230,51 @@ class ReceiptRasterRenderer {
       }
     }
 
-    // Compounded Items (Racikan)
+    // Compounded Items (Racikan) — nama racikan, jumlah, dan signa (tanpa komposisi)
     final dynamic rawCompounded = payload['compounded_items'];
     if (rawCompounded is List) {
+      final RegExp legacyQtyPattern = RegExp(r'^(.+?)\s*\(([^)]+)\)$');
       for (final rawComp in rawCompounded) {
         if (rawComp is! Map) continue;
         final comp = Map<String, dynamic>.from(rawComp);
-        final String title = _cleanText(comp['title'], '[RACIKAN]');
+        String displayTitle = _cleanText(comp['title'], '[RACIKAN]');
+        String? qtyLabel = _optionalText(comp['qty_label']);
         final String? signa = _optionalText(comp['signa']);
-        final String? bahan = _optionalText(comp['bahan']);
-        final String fees = _cleanText(comp['fees_formatted'], 'Rp 0');
         final String totalRacikan = _cleanText(comp['total_formatted'], 'Rp 0');
 
+        if (qtyLabel == null) {
+          final Match? match = legacyQtyPattern.firstMatch(displayTitle);
+          if (match != null) {
+            displayTitle = match.group(1)!.trim();
+            qtyLabel = match.group(2)!.trim();
+          } else {
+            qtyLabel = '1 bungkus';
+          }
+        }
+
         builder.addText(
-          title,
+          displayTitle,
           style: _boldStyle,
           maxLines: 2,
           ellipsis: '...',
           bottomMargin: 2.0,
+        );
+        builder.addLeftRight(
+          left: qtyLabel,
+          right: totalRacikan,
+          leftStyle: _boldStyle,
+          rightStyle: _bodyStyle,
+          indentLeft: 26.0,
+          bottomMargin: signa != null ? 2.0 : 7.0,
         );
         if (signa != null) {
           builder.addText(
             signa,
             style: _subNoteStyle,
             indentLeft: 10.0,
-            bottomMargin: 2.0,
+            bottomMargin: 7.0,
           );
         }
-        if (bahan != null) {
-          builder.addText(
-            bahan,
-            style: _bahanStyle,
-            indentLeft: 10.0,
-            bottomMargin: 2.0,
-          );
-        }
-        builder.addLeftRight(
-          left: 'Tuslah & Embalase',
-          right: fees,
-          leftStyle: _subNoteStyle,
-          rightStyle: _bodyStyle,
-          indentLeft: 10.0,
-          bottomMargin: 2.0,
-        );
-        builder.addLeftRight(
-          left: 'Total Racikan',
-          right: totalRacikan,
-          leftStyle: _boldStyle,
-          rightStyle: _boldStyle,
-          indentLeft: 10.0,
-          bottomMargin: 7.0,
-        );
       }
     }
 

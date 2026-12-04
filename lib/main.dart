@@ -388,49 +388,51 @@ class _WebViewPageState
         'PRINT PRINTER => "$printer"',
       );
 
-      // Connect / pindah printer kalau device berubah dan deteksi jalur tercepat.
-      final ActivePrinterTransport transport =
-          await _printerService.ensureConnected(
-        printer,
-      );
-      final bool compactBleMode = transport == ActivePrinterTransport.ble;
-
-      if (hasStructuredReceipt) {
-        final strips =
-            await ReceiptRasterRenderer.renderPayloadToStrips(
-          Map<String, dynamic>.from(receiptData),
-          compactBleMode: compactBleMode,
+      // Kunci urutan cetak dengan mutex + gunakan strip aman <= 24 baris
+      // agar FIFO buffer 2KB printer tidak pernah overflow.
+      await _printerService.runExclusive(() async {
+        final ActivePrinterTransport transport =
+            await _printerService.ensureConnected(
+          printer,
         );
 
-        debugPrint(
-          'Printer raster (${transport.name}): strips=${strips.length}',
-        );
+        if (hasStructuredReceipt) {
+          final strips =
+              await ReceiptRasterRenderer.renderPayloadToStrips(
+            Map<String, dynamic>.from(receiptData),
+            compactBleMode: true,
+          );
 
-        await _printerService.printRasterStrips(
-          strips,
-          deviceId: printer,
-        );
-      } else {
-        // Hanya konversi HTML -> plain text jika payload memang HTML.
-        final String plainText = _looksLikeHtml(text!)
-            ? _htmlToPlainText(text)
-            : text;
+          debugPrint(
+            'Printer raster (${transport.name}): strips=${strips.length}',
+          );
 
-        final strips =
-            await ReceiptRasterRenderer.renderTaggedTextToStrips(
-          plainText,
-          compactBleMode: compactBleMode,
-        );
+          await _printerService.printRasterStrips(
+            strips,
+            deviceId: printer,
+          );
+        } else {
+          // Hanya konversi HTML -> plain text jika payload memang HTML.
+          final String plainText = _looksLikeHtml(text!)
+              ? _htmlToPlainText(text)
+              : text;
 
-        debugPrint(
-          'Printer raster tagged (${transport.name}): strips=${strips.length}',
-        );
+          final strips =
+              await ReceiptRasterRenderer.renderTaggedTextToStrips(
+            plainText,
+            compactBleMode: true,
+          );
 
-        await _printerService.printRasterStrips(
-          strips,
-          deviceId: printer,
-        );
-      }
+          debugPrint(
+            'Printer raster tagged (${transport.name}): strips=${strips.length}',
+          );
+
+          await _printerService.printRasterStrips(
+            strips,
+            deviceId: printer,
+          );
+        }
+      });
 
       debugPrint(
         'BLE print success',

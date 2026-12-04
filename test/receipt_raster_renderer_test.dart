@@ -83,10 +83,9 @@ void main() {
     ],
     'compounded_items': [
       {
-        'title': '[RACIKAN] Puyer Demam Anak (10 bungkus)',
+        'title': '[RACIKAN] Puyer Demam Anak',
+        'qty_label': '10 bungkus',
         'signa': 'Signa: 3 x 1 bungkus sesudah makan',
-        'bahan': 'Bahan: Paracetamol 500mg, CTM 4mg',
-        'fees_formatted': 'Rp 3.000',
         'total_formatted': 'Rp 18.000',
       },
     ],

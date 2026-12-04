@@ -64,6 +64,22 @@ class ClassicSppService {
     );
   }
 
+  Future<void> printRasterJob(
+    List<Uint8List> strips, {
+    String? address,
+  }) async {
+    if (!_isSupported) {
+      throw Exception('Bluetooth Classic SPP hanya didukung di Android');
+    }
+    await _channel.invokeMethod<bool>(
+      'printRasterJob',
+      {
+        'strips': strips,
+        if (address != null && address.isNotEmpty) 'address': address,
+      },
+    );
+  }
+
   Future<void> disconnect() async {
     if (!_isSupported) return;
     try {

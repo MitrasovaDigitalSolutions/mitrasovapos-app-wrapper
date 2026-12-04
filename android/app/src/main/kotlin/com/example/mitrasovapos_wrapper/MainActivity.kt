@@ -26,8 +26,8 @@ class MainActivity : FlutterActivity() {
         private const val CHANNEL_NAME = "com.msdspos.wrapper/classic_printer"
         private const val REQUEST_BT_PERMISSIONS = 4102
         private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
-        private const val WRITE_CHUNK_SIZE = 1024
-        private const val FLUSH_INTERVAL_BYTES = 4096
+        private const val WRITE_CHUNK_SIZE = 512
+        private const val FLUSH_INTERVAL_BYTES = 2048
         private val PRINTER_NAME_HINTS = listOf(
             "print", "pos", "rpp", "mtp", "mpt", "epp", "zj", "thermal", "bt-",
             "panda", "vsc", "iware", "kassen", "xprinter", "epson", "gprinter"
@@ -53,6 +53,7 @@ class MainActivity : FlutterActivity() {
                 "isConnected" -> handleIsConnected(call, result)
                 "connect" -> handleConnect(call, result)
                 "writeBytes" -> handleWriteBytes(call, result)
+                "printRasterJob" -> handlePrintRasterJob(call, result)
                 "disconnect" -> handleDisconnect(result)
                 else -> result.notImplemented()
             }
@@ -289,6 +290,10 @@ class MainActivity : FlutterActivity() {
                 device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
             }
             socket.connect()
+            try {
+                Thread.sleep(200)
+            } catch (_: InterruptedException) {
+            }
             val stream = socket.outputStream
             activeSocket = socket
             activeOutputStream = stream
@@ -392,6 +397,132 @@ class MainActivity : FlutterActivity() {
             stream.flush()
             try {
                 Thread.sleep(30)
+            } catch (_: InterruptedException) {
+            }
+        }
+    }
+
+    private fun handlePrintRasterJob(call: MethodCall, result: MethodChannel.Result) {
+        val rawStrips = call.argument<List<*>>("strips")
+        val rawAddress = call.argument<String>("address")?.trim()?.uppercase(Locale.US)
+
+        if (rawStrips == null) {
+            result.error("INVALID_ARGS", "Data raster strips tidak valid", null)
+            return
+        }
+
+        val strips = rawStrips.mapNotNull { item ->
+            val bytes = item as? ByteArray
+            if (bytes != null && bytes.isNotEmpty()) bytes else null
+        }
+
+        if (strips.isEmpty()) {
+            result.success(true)
+            return
+        }
+
+        ensureBluetoothPermissions { granted ->
+            if (!granted) {
+                runOnUiThread {
+                    result.error("PERMISSION_DENIED", "Izin Bluetooth tidak diberikan", null)
+                }
+                return@ensureBluetoothPermissions
+            }
+
+            executor.execute {
+                try {
+                    printRasterJobWithRetry(strips, rawAddress)
+                    runOnUiThread { result.success(true) }
+                } catch (e: Throwable) {
+                    runOnUiThread {
+                        result.error(
+                            "SPP_RASTER_FAILED",
+                            e.message ?: "Gagal mencetak struk raster via Bluetooth Classic",
+                            null
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun printRasterJobWithRetry(strips: List<ByteArray>, requestedAddress: String?) {
+        val targetAddr = requestedAddress?.takeIf { it.isNotEmpty() } ?: activeAddress
+            ?: throw IOException("Alamat printer Classic SPP tidak tersedia")
+
+        try {
+            printRasterJobOnce(strips, targetAddr)
+        } catch (firstErr: IOException) {
+            closeSocketQuietly()
+            if (!connectInternal(targetAddr)) {
+                throw firstErr
+            }
+            printRasterJobOnce(strips, targetAddr)
+        }
+    }
+
+    private fun printRasterJobOnce(strips: List<ByteArray>, targetAddr: String) {
+        synchronized(socketLock) {
+            if (activeSocket == null ||
+                activeSocket?.isConnected != true ||
+                activeOutputStream == null ||
+                !activeAddress.equals(targetAddr, ignoreCase = true)
+            ) {
+                if (!connectInternal(targetAddr)) {
+                    throw IOException("Gagal terhubung ke printer Classic SPP ($targetAddr)")
+                }
+            }
+
+            val stream = activeOutputStream
+                ?: throw IOException("OutputStream printer Classic SPP belum siap")
+
+            // Stage A: Bangunkan UART printer jika sedang sleep dengan 12x NUL
+            stream.write(ByteArray(12))
+            stream.flush()
+            try {
+                Thread.sleep(80)
+            } catch (_: InterruptedException) {
+            }
+
+            // Stage B: Reset hardware ESC @ terisolasi lalu tunggu MCU selesai inisialisasi
+            stream.write(byteArrayOf(0x1B, 0x40))
+            stream.flush()
+            try {
+                Thread.sleep(150)
+            } catch (_: InterruptedException) {
+            }
+
+            // Stage C: Matikan mode Kanji/China (FS .), set codepage PC437 (ESC t 0), rata kiri
+            stream.write(byteArrayOf(0x1C, 0x2E, 0x1B, 0x74, 0x00, 0x1B, 0x61, 0x00))
+            stream.flush()
+            try {
+                Thread.sleep(40)
+            } catch (_: InterruptedException) {
+            }
+
+            // Stage D: Kirim setiap strip raster <= 24 baris per chunk 512B + jeda FIFO 15ms
+            for (strip in strips) {
+                var offset = 0
+                while (offset < strip.size) {
+                    val len = minOf(WRITE_CHUNK_SIZE, strip.size - offset)
+                    stream.write(strip, offset, len)
+                    offset += len
+                }
+                stream.flush()
+
+                if (strip.size > 8) {
+                    try {
+                        Thread.sleep(15)
+                    } catch (_: InterruptedException) {
+                    }
+                }
+            }
+
+            // Stage E: Feed kertas bawah secukupnya
+            stream.write(byteArrayOf(0x1B, 0x64, 0x04, 0x0A))
+            stream.flush()
+            try {
+                Thread.sleep(40)
             } catch (_: InterruptedException) {
             }
         }

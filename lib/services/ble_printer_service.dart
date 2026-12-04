@@ -38,6 +38,13 @@ class BlePrinterService {
   String? _connectedId;
   BluetoothDevice? _device;
   BluetoothCharacteristic? _writeCharacteristic;
+  Future<void> _printQueue = Future<void>.value();
+
+  Future<T> runExclusive<T>(Future<T> Function() action) {
+    final Future<T> next = _printQueue.then((_) => action());
+    _printQueue = next.then((_) {}, onError: (_) {});
+    return next;
+  }
 
   ActivePrinterTransport get activeTransport => _activeTransport;
 
@@ -324,9 +331,9 @@ class BlePrinterService {
       '(writeWithoutResponse=${writable.properties.writeWithoutResponse})',
     );
 
-    // Beri jeda singkat sebelum chunk pertama dikirim.
+    // Beri jeda stabilisasi sebelum chunk pertama dikirim.
     await Future.delayed(
-      const Duration(milliseconds: 100),
+      const Duration(milliseconds: 220),
     );
   }
 
@@ -509,18 +516,6 @@ class BlePrinterService {
     }
   }
 
-  Uint8List _packRasterJobBytes(List<List<int>> strips) {
-    final builder = BytesBuilder(copy: false);
-    builder.add(const [0x1B, 0x40, 0x1B, 0x61, 0x00]);
-    for (final strip in strips) {
-      if (strip.isNotEmpty) {
-        builder.add(strip);
-      }
-    }
-    builder.add(const [0x1B, 0x64, 0x04, 0x0A]);
-    return builder.takeBytes();
-  }
-
   Future<void> printRasterStrips(
     List<List<int>> strips, {
     String? deviceId,
@@ -529,14 +524,17 @@ class BlePrinterService {
       return;
     }
 
-    // 1. Jalur utama: Classic SPP (kecepatan penuh ~1 detik per struk)
+    // 1. Jalur utama: Classic SPP dengan reset terisolasi + wakeup + kontrol FIFO
     if (_activeTransport == ActivePrinterTransport.classicSpp) {
-      final packed = _packRasterJobBytes(strips);
+      final List<Uint8List> byteStrips = strips
+          .where((s) => s.isNotEmpty)
+          .map((s) => Uint8List.fromList(s))
+          .toList();
       print(
-        'Classic SPP raster print bytes=${packed.length}, strips=${strips.length}',
+        'Classic SPP raster print strips=${byteStrips.length}',
       );
-      await _sppService.writeBytes(
-        packed,
+      await _sppService.printRasterJob(
+        byteStrips,
         address: deviceId ?? _connectedId,
       );
       return;
@@ -569,9 +567,12 @@ class BlePrinterService {
       await connect(deviceId);
 
       if (_activeTransport == ActivePrinterTransport.classicSpp) {
-        final packed = _packRasterJobBytes(strips);
-        await _sppService.writeBytes(
-          packed,
+        final List<Uint8List> byteStrips = strips
+            .where((s) => s.isNotEmpty)
+            .map((s) => Uint8List.fromList(s))
+            .toList();
+        await _sppService.printRasterJob(
+          byteStrips,
           address: deviceId,
         );
         return;
@@ -595,31 +596,52 @@ class BlePrinterService {
   ) async {
     final bool withoutResponse = characteristic.properties.writeWithoutResponse;
 
-    // Reset & set left align sebelum mengirim strip raster GS v 0
+    // Stage A: Bangunkan printer jika dalam mode sleep
     await _writeBytes(
       characteristic,
-      const [0x1B, 0x40, 0x1B, 0x61, 0x00],
-      paceDelayMs: 4,
+      List<int>.filled(12, 0),
+      paceDelayMs: 5,
+      paceEveryChunks: 2,
     );
-    await Future.delayed(const Duration(milliseconds: 20));
+    await Future.delayed(const Duration(milliseconds: 80));
 
-    final int interStripDelay = withoutResponse ? 12 : 8;
+    // Stage B: Reset ESC @ terisolasi lalu tunggu MCU selesai inisialisasi
+    await _writeBytes(
+      characteristic,
+      const [0x1B, 0x40],
+      paceDelayMs: 5,
+      paceEveryChunks: 2,
+    );
+    await Future.delayed(const Duration(milliseconds: 160));
+
+    // Stage C: Matikan mode Kanji/China (FS .), set codepage PC437 (ESC t 0), rata kiri
+    await _writeBytes(
+      characteristic,
+      const [0x1C, 0x2E, 0x1B, 0x74, 0x00, 0x1B, 0x61, 0x00],
+      paceDelayMs: 5,
+      paceEveryChunks: 2,
+    );
+    await Future.delayed(const Duration(milliseconds: 40));
+
+    // Stage D: Kirim strip raster <= 24 baris dengan jeda aman FIFO
+    final int interStripDelay = withoutResponse ? 20 : 10;
     for (final strip in strips) {
       if (strip.isEmpty) continue;
       await _writeBytes(
         characteristic,
         strip,
-        paceDelayMs: 4,
-        paceEveryChunks: 3,
+        paceDelayMs: 5,
+        paceEveryChunks: 2,
       );
       await Future.delayed(Duration(milliseconds: interStripDelay));
     }
 
-    // Feed kertas secukupnya setelah selesai agar tidak terpotong tear bar
+    // Stage E: Feed kertas secukupnya setelah selesai
     await _writeBytes(
       characteristic,
       const [0x1B, 0x64, 0x04, 0x0A],
-      paceDelayMs: 4,
+      paceDelayMs: 5,
+      paceEveryChunks: 2,
     );
   }
 
