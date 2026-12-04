@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'services/ble_printer_service.dart';
+import 'services/receipt_raster_renderer.dart';
 
 const String posUrl = String.fromEnvironment(
   'POS_URL',
@@ -13,12 +14,12 @@ const String posUrl = String.fromEnvironment(
 
 void main() {
   runApp(
-    const MitrasovaPOSApp(),
+    const MsdsPosApp(),
   );
 }
 
-class MitrasovaPOSApp extends StatelessWidget {
-  const MitrasovaPOSApp({
+class MsdsPosApp extends StatelessWidget {
+  const MsdsPosApp({
     super.key,
   });
 
@@ -363,6 +364,9 @@ class _WebViewPageState
       final String? text =
           payload['text']?.toString();
 
+      final dynamic receiptData =
+          payload['receiptData'];
+
       if (printer == null ||
           printer.isEmpty) {
         throw Exception(
@@ -370,8 +374,11 @@ class _WebViewPageState
         );
       }
 
-      if (text == null ||
-          text.isEmpty) {
+      final bool hasStructuredReceipt =
+          receiptData is Map;
+
+      if (!hasStructuredReceipt &&
+          (text == null || text.isEmpty)) {
         throw Exception(
           'Receipt text tidak diberikan',
         );
@@ -386,20 +393,40 @@ class _WebViewPageState
         printer,
       );
 
-      // Hanya konversi HTML -> plain text jika payload memang HTML.
-      final String plainText = _looksLikeHtml(text)
-          ? _htmlToPlainText(text)
-          : text;
+      if (hasStructuredReceipt) {
+        final strips =
+            await ReceiptRasterRenderer.renderPayloadToStrips(
+          Map<String, dynamic>.from(receiptData),
+        );
 
-      debugPrint(
-        'BLE print text:\n$plainText',
-      );
+        debugPrint(
+          'BLE raster print (structured): strips=${strips.length}',
+        );
 
-      // Kirim plain text langsung ke BLE.
-      await _printerService.printText(
-        plainText,
-        deviceId: printer,
-      );
+        await _printerService.printRasterStrips(
+          strips,
+          deviceId: printer,
+        );
+      } else {
+        // Hanya konversi HTML -> plain text jika payload memang HTML.
+        final String plainText = _looksLikeHtml(text!)
+            ? _htmlToPlainText(text)
+            : text;
+
+        final strips =
+            await ReceiptRasterRenderer.renderTaggedTextToStrips(
+          plainText,
+        );
+
+        debugPrint(
+          'BLE raster print (tagged text): strips=${strips.length}',
+        );
+
+        await _printerService.printRasterStrips(
+          strips,
+          deviceId: printer,
+        );
+      }
 
       debugPrint(
         'BLE print success',

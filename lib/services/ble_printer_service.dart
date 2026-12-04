@@ -281,12 +281,9 @@ class BlePrinterService {
     final bytes = <int>[
       // ESC @ - Reset printer
       0x1B, 0x40,
-      // ESC 3 22 - Spasi baris rapat untuk Font B
-      0x1B, 0x33, 0x16,
-      // Font B (9x17, ~40 kolom) sebagai default agar ringkas seperti cetak Web
-      0x1B, 0x4D, 0x01,
-      0x1B, 0x21, 0x01,
-      // Margin atas 1 baris ringkas agar tidak terlalu boros kertas
+      // Font A (32 kolom) sebagai fallback aman untuk semua printer 58mm
+      0x1B, 0x4D, 0x00,
+      0x1B, 0x21, 0x00,
       0x0A,
     ];
 
@@ -297,9 +294,7 @@ class BlePrinterService {
         final content = rawLine.substring(9);
         bytes.addAll([
           0x1B, 0x61, 0x01, // Center
-          0x1B, 0x33, 0x1C, // Line spacing 28 dots
-          0x1B, 0x4D, 0x00, // Font A
-          0x1B, 0x21, 0x08, // Font A + Bold
+          0x1B, 0x21, 0x08, // Bold
           0x1B, 0x45, 0x01, // Emphasized ON
           ...utf8.encode(content),
           0x0A,
@@ -308,9 +303,7 @@ class BlePrinterService {
         final content = rawLine.substring(9);
         bytes.addAll([
           0x1B, 0x61, 0x00, // Left
-          0x1B, 0x33, 0x1C, // Line spacing 28 dots
-          0x1B, 0x4D, 0x00, // Font A
-          0x1B, 0x21, 0x08, // Font A + Bold
+          0x1B, 0x21, 0x08, // Bold
           0x1B, 0x45, 0x01, // Emphasized ON
           ...utf8.encode(content),
           0x0A,
@@ -319,9 +312,7 @@ class BlePrinterService {
         final content = rawLine.substring(6);
         bytes.addAll([
           0x1B, 0x61, 0x01, // Center
-          0x1B, 0x33, 0x16, // Line spacing 22 dots
-          0x1B, 0x4D, 0x01, // Font B
-          0x1B, 0x21, 0x09, // Font B + Bold
+          0x1B, 0x21, 0x08, // Bold
           0x1B, 0x45, 0x01, // Emphasized ON
           ...utf8.encode(content),
           0x0A,
@@ -330,9 +321,7 @@ class BlePrinterService {
         final content = rawLine.substring(5);
         bytes.addAll([
           0x1B, 0x61, 0x01, // Center
-          0x1B, 0x33, 0x16, // Line spacing 22 dots
-          0x1B, 0x4D, 0x01, // Font B
-          0x1B, 0x21, 0x01, // Font B Normal
+          0x1B, 0x21, 0x00, // Normal
           0x1B, 0x45, 0x00, // Emphasized OFF
           ...utf8.encode(content),
           0x0A,
@@ -341,9 +330,7 @@ class BlePrinterService {
         final content = rawLine.substring(5);
         bytes.addAll([
           0x1B, 0x61, 0x00, // Left
-          0x1B, 0x33, 0x16, // Line spacing 22 dots
-          0x1B, 0x4D, 0x01, // Font B
-          0x1B, 0x21, 0x09, // Font B + Bold
+          0x1B, 0x21, 0x08, // Bold
           0x1B, 0x45, 0x01, // Emphasized ON
           ...utf8.encode(content),
           0x0A,
@@ -351,9 +338,7 @@ class BlePrinterService {
       } else {
         bytes.addAll([
           0x1B, 0x61, 0x00, // Left
-          0x1B, 0x33, 0x16, // Line spacing 22 dots
-          0x1B, 0x4D, 0x01, // Font B
-          0x1B, 0x21, 0x01, // Font B Normal
+          0x1B, 0x21, 0x00, // Normal
           0x1B, 0x45, 0x00, // Emphasized OFF
           ...utf8.encode(rawLine),
           0x0A,
@@ -365,8 +350,7 @@ class BlePrinterService {
     bytes.addAll([
       0x1B, 0x61, 0x00,
       0x1B, 0x45, 0x00,
-      0x1B, 0x4D, 0x01,
-      0x1B, 0x33, 0x16,
+      0x1B, 0x4D, 0x00,
       0x0A, 0x0A, 0x0A, 0x0A,
     ]);
 
@@ -424,10 +408,91 @@ class BlePrinterService {
     }
   }
 
+  Future<void> printRasterStrips(
+    List<List<int>> strips, {
+    String? deviceId,
+  }) async {
+    final characteristic = _writeCharacteristic;
+
+    if (characteristic == null) {
+      throw Exception(
+        'Printer BLE belum terhubung',
+      );
+    }
+
+    if (strips.isEmpty) {
+      return;
+    }
+
+    try {
+      await _sendRasterJob(
+        characteristic,
+        strips,
+      );
+    } catch (e) {
+      if (deviceId == null || deviceId.isEmpty) {
+        rethrow;
+      }
+
+      print(
+        'BLE raster write failed ($e), retrying reconnect => $deviceId',
+      );
+
+      await disconnect();
+      await connect(deviceId);
+
+      final retryCharacteristic = _writeCharacteristic;
+      if (retryCharacteristic == null) {
+        rethrow;
+      }
+
+      await _sendRasterJob(
+        retryCharacteristic,
+        strips,
+      );
+    }
+  }
+
+  Future<void> _sendRasterJob(
+    BluetoothCharacteristic characteristic,
+    List<List<int>> strips,
+  ) async {
+    final bool withoutResponse =
+        characteristic.properties.writeWithoutResponse &&
+        !characteristic.properties.write;
+
+    // Reset & set left align sebelum mengirim strip raster GS v 0
+    await _writeBytes(
+      characteristic,
+      const [0x1B, 0x40, 0x1B, 0x61, 0x00],
+      withoutResponseDelayMs: 10,
+    );
+    await Future.delayed(const Duration(milliseconds: 30));
+
+    final int interStripDelay = withoutResponse ? 35 : 15;
+    for (final strip in strips) {
+      if (strip.isEmpty) continue;
+      await _writeBytes(
+        characteristic,
+        strip,
+        withoutResponseDelayMs: 10,
+      );
+      await Future.delayed(Duration(milliseconds: interStripDelay));
+    }
+
+    // Feed kertas secukupnya setelah selesai agar tidak terpotong tear bar
+    await _writeBytes(
+      characteristic,
+      const [0x1B, 0x64, 0x04, 0x0A],
+      withoutResponseDelayMs: 10,
+    );
+  }
+
   Future<void> _writeBytes(
     BluetoothCharacteristic characteristic,
-    List<int> bytes,
-  ) async {
+    List<int> bytes, {
+    int withoutResponseDelayMs = 15,
+  }) async {
     final int mtu = _device?.mtuNow ?? 23;
   
     final int chunkSize = min(
@@ -473,7 +538,7 @@ class BlePrinterService {
 
       if (withoutResponse && end < bytes.length) {
         await Future.delayed(
-          const Duration(milliseconds: 15),
+          Duration(milliseconds: withoutResponseDelayMs),
         );
       }
     }
