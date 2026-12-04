@@ -10,6 +10,7 @@ class ReceiptRasterRenderer {
   static const double paddingX = 6.0;
   static const double contentWidth = paperWidth - (paddingX * 2); // 372.0
   static const int maxStripHeight = 24;
+  static const int maxSppStripHeight = 96;
   static const int minBlankSkipRows = 8;
   static const int lumaThreshold = 175;
 
@@ -88,18 +89,26 @@ class ReceiptRasterRenderer {
   );
 
   static Future<List<List<int>>> renderPayloadToStrips(
-    Map<String, dynamic> payload,
-  ) async {
+    Map<String, dynamic> payload, {
+    bool compactBleMode = false,
+  }) async {
     final String type = payload['type']?.toString() ?? 'sale';
     if (type == 'deposit') {
-      return _renderDepositPayload(payload);
+      return _renderDepositPayload(
+        payload,
+        compactBleMode: compactBleMode,
+      );
     }
-    return _renderSalePayload(payload);
+    return _renderSalePayload(
+      payload,
+      compactBleMode: compactBleMode,
+    );
   }
 
   static Future<List<List<int>>> _renderSalePayload(
-    Map<String, dynamic> payload,
-  ) async {
+    Map<String, dynamic> payload, {
+    bool compactBleMode = false,
+  }) async {
     final builder = _ReceiptCanvasBuilder();
 
     final String storeName = _cleanText(payload['store_name'], 'MSDS POS');
@@ -390,12 +399,13 @@ class ReceiptRasterRenderer {
       );
     }
 
-    return builder.buildStrips();
+    return builder.buildStrips(compactBleMode: compactBleMode);
   }
 
   static Future<List<List<int>>> _renderDepositPayload(
-    Map<String, dynamic> payload,
-  ) async {
+    Map<String, dynamic> payload, {
+    bool compactBleMode = false,
+  }) async {
     final builder = _ReceiptCanvasBuilder();
 
     final String storeName = _cleanText(payload['store_name'], 'MSDS POS');
@@ -483,10 +493,13 @@ class ReceiptRasterRenderer {
       bottomMargin: 6.0,
     );
 
-    return builder.buildStrips();
+    return builder.buildStrips(compactBleMode: compactBleMode);
   }
 
-  static Future<List<List<int>>> renderTaggedTextToStrips(String text) async {
+  static Future<List<List<int>>> renderTaggedTextToStrips(
+    String text, {
+    bool compactBleMode = false,
+  }) async {
     final builder = _ReceiptCanvasBuilder();
     builder.addSpace(8.0);
 
@@ -576,7 +589,7 @@ class ReceiptRasterRenderer {
       }
     }
 
-    return builder.buildStrips();
+    return builder.buildStrips(compactBleMode: compactBleMode);
   }
 
   static String _cleanText(dynamic value, String fallback) {
@@ -594,8 +607,11 @@ class ReceiptRasterRenderer {
   static List<List<int>> encodeRgbaToStrips(
     Uint8List rgbaBytes,
     int width,
-    int height,
-  ) {
+    int height, {
+    bool compactBleMode = false,
+  }) {
+    final int stripLimit = compactBleMode ? maxStripHeight : maxSppStripHeight;
+    final int blankSkipLimit = compactBleMode ? 4 : 24;
     final int rowBytes = (width + 7) ~/ 8;
     final Uint8List monoRows = Uint8List(height * rowBytes);
     final List<bool> rowHasInk = List<bool>.filled(height, false);
@@ -648,7 +664,7 @@ class ReceiptRasterRenderer {
         while (y + whiteRun < effectiveHeight && !rowHasInk[y + whiteRun]) {
           whiteRun++;
         }
-        if (whiteRun >= minBlankSkipRows) {
+        if (whiteRun >= blankSkipLimit) {
           int remaining = whiteRun;
           while (remaining > 0) {
             final int feedDots = min(200, remaining);
@@ -660,16 +676,16 @@ class ReceiptRasterRenderer {
         }
       }
 
-      // Emit a raster strip up to maxStripHeight, ending early if a long blank gap starts
+      // Emit a raster strip up to stripLimit, ending early if a long blank gap starts
       int stripHeight = 0;
-      while (stripHeight < maxStripHeight && y + stripHeight < effectiveHeight) {
+      while (stripHeight < stripLimit && y + stripHeight < effectiveHeight) {
         if (!rowHasInk[y + stripHeight]) {
           int aheadWhite = 0;
           while (y + stripHeight + aheadWhite < effectiveHeight &&
               !rowHasInk[y + stripHeight + aheadWhite]) {
             aheadWhite++;
           }
-          if (aheadWhite >= minBlankSkipRows && stripHeight > 0) {
+          if (aheadWhite >= blankSkipLimit && stripHeight > 0) {
             break;
           }
         }
@@ -914,7 +930,7 @@ class _ReceiptCanvasBuilder {
     _y += boxHeight + verticalMargin;
   }
 
-  Future<List<List<int>>> buildStrips() async {
+  Future<List<List<int>>> buildStrips({bool compactBleMode = false}) async {
     final int totalHeight = max(1, (_y + 4.0).ceil());
     final ui.PictureRecorder recorder = ui.PictureRecorder();
     final Canvas canvas = Canvas(
@@ -959,6 +975,7 @@ class _ReceiptCanvasBuilder {
         byteData.buffer.asUint8List(),
         ReceiptRasterRenderer.paperWidth,
         totalHeight,
+        compactBleMode: compactBleMode,
       );
     } finally {
       image?.dispose();

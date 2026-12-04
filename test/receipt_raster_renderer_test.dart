@@ -1,7 +1,18 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mitrasovaposapp/services/receipt_raster_renderer.dart';
 
-void _assertValidRasterStrips(List<List<int>> strips) {
+int _totalBytes(List<List<int>> strips) {
+  int total = 0;
+  for (final s in strips) {
+    total += s.length;
+  }
+  return total;
+}
+
+void _assertValidRasterStrips(
+  List<List<int>> strips, {
+  required int maxStripHeightLimit,
+}) {
   expect(strips, isNotEmpty);
 
   int gsV0Count = 0;
@@ -26,10 +37,10 @@ void _assertValidRasterStrips(List<List<int>> strips) {
 
     expect(
       stripHeight,
-      inInclusiveRange(1, ReceiptRasterRenderer.maxStripHeight),
+      inInclusiveRange(1, maxStripHeightLimit),
     );
     expect(strip.length, 8 + (stripHeight * 48));
-    expect(strip.length, lessThanOrEqualTo(1160));
+    expect(strip.length, lessThanOrEqualTo(8 + (maxStripHeightLimit * 48)));
 
     gsV0Count++;
     for (int i = 8; i < strip.length; i++) {
@@ -44,71 +55,95 @@ void _assertValidRasterStrips(List<List<int>> strips) {
 }
 
 void main() {
+  final Map<String, dynamic> sampleSalePayload = {
+    'type': 'sale',
+    'store_name': 'MSDS POS',
+    'store_address': 'Jl. Sudirman No. 123, Jakarta',
+    'store_phone': '0812-3456-7890',
+    'is_offline': true,
+    'cashier_name': 'Budi Kasir',
+    'terminal': 'POS-01',
+    'trx_number': 'TRX-20261204-0001',
+    'date_formatted': '04/12/2026, 08.30',
+    'member_display': 'Siti Aminah (MBR-009)',
+    'items': [
+      {
+        'nama_produk': 'Paracetamol 500mg Strip 10 Tablet Generik',
+        'qty': 3,
+        'harga_satuan_formatted': 'Rp 5.000',
+        'subtotal_formatted': 'Rp 15.000',
+        'potongan_grosir_formatted': '-Rp 1.500',
+      },
+      {
+        'nama_produk': 'Vitamin C 1000mg Botol',
+        'qty': 1,
+        'harga_satuan_formatted': 'Rp 35.000',
+        'subtotal_formatted': 'Rp 35.000',
+      },
+    ],
+    'compounded_items': [
+      {
+        'title': '[RACIKAN] Puyer Demam Anak (10 bungkus)',
+        'signa': 'Signa: 3 x 1 bungkus sesudah makan',
+        'bahan': 'Bahan: Paracetamol 500mg, CTM 4mg',
+        'fees_formatted': 'Rp 3.000',
+        'total_formatted': 'Rp 18.000',
+      },
+    ],
+    'subtotal_formatted': 'Rp 68.000',
+    'diskon_formatted': '- Rp 2.000',
+    'diskon_grosir_formatted': '- Rp 1.500',
+    'pajak_formatted': 'Rp 0',
+    'total_formatted': 'Rp 64.500',
+    'payment_rows': [
+      {
+        'label': 'Tunai:',
+        'value': 'Rp 100.000',
+        'bold': true,
+      },
+      {
+        'label': 'Kembali:',
+        'value': 'Rp 35.500',
+        'bold': true,
+      },
+    ],
+    'footer_lines': [
+      'Terima Kasih Atas Kunjungan Anda',
+      'Barang yang sudah dibeli',
+      'tidak dapat ditukar/dikembalikan',
+    ],
+  };
+
   testWidgets(
-    'renderPayloadToStrips renders structured sale receipt into valid 384px GS v 0 strips',
+    'renderPayloadToStrips renders sale receipt in SPP and compact BLE modes cleanly',
     (WidgetTester tester) async {
-      final strips = await tester.runAsync(() async {
-        return ReceiptRasterRenderer.renderPayloadToStrips({
-          'type': 'sale',
-          'store_name': 'MSDS POS',
-          'store_address': 'Jl. Sudirman No. 123, Jakarta',
-          'store_phone': '0812-3456-7890',
-          'is_offline': true,
-          'cashier_name': 'Budi Kasir',
-          'terminal': 'POS-01',
-          'trx_number': 'TRX-20261204-0001',
-          'date_formatted': '04/12/2026, 08.30',
-          'member_display': 'Siti Aminah (MBR-009)',
-          'items': [
-            {
-              'nama_produk': 'Paracetamol 500mg Strip 10 Tablet Generik',
-              'qty': 3,
-              'harga_satuan_formatted': 'Rp 5.000',
-              'subtotal_formatted': 'Rp 15.000',
-              'potongan_grosir_formatted': '-Rp 1.500',
-            },
-            {
-              'nama_produk': 'Vitamin C 1000mg Botol',
-              'qty': 1,
-              'harga_satuan_formatted': 'Rp 35.000',
-              'subtotal_formatted': 'Rp 35.000',
-            },
-          ],
-          'compounded_items': [
-            {
-              'title': '[RACIKAN] Puyer Demam Anak (10 bungkus)',
-              'signa': 'Signa: 3 x 1 bungkus sesudah makan',
-              'bahan': 'Bahan: Paracetamol 500mg, CTM 4mg',
-              'fees_formatted': 'Rp 3.000',
-              'total_formatted': 'Rp 18.000',
-            },
-          ],
-          'subtotal_formatted': 'Rp 68.000',
-          'diskon_formatted': '- Rp 2.000',
-          'diskon_grosir_formatted': '- Rp 1.500',
-          'pajak_formatted': 'Rp 0',
-          'total_formatted': 'Rp 64.500',
-          'payment_rows': [
-            {
-              'label': 'Tunai:',
-              'value': 'Rp 100.000',
-              'bold': true,
-            },
-            {
-              'label': 'Kembali:',
-              'value': 'Rp 35.500',
-              'bold': true,
-            },
-          ],
-          'footer_lines': [
-            'Terima Kasih Atas Kunjungan Anda',
-            'Barang yang sudah dibeli',
-            'tidak dapat ditukar/dikembalikan',
-          ],
-        });
+      final results = await tester.runAsync(() async {
+        final sppStrips = await ReceiptRasterRenderer.renderPayloadToStrips(
+          sampleSalePayload,
+          compactBleMode: false,
+        );
+        final bleStrips = await ReceiptRasterRenderer.renderPayloadToStrips(
+          sampleSalePayload,
+          compactBleMode: true,
+        );
+        return (sppStrips, bleStrips);
       });
 
-      _assertValidRasterStrips(strips!);
+      final sppStrips = results!.$1;
+      final bleStrips = results.$2;
+
+      _assertValidRasterStrips(
+        sppStrips,
+        maxStripHeightLimit: ReceiptRasterRenderer.maxSppStripHeight,
+      );
+      _assertValidRasterStrips(
+        bleStrips,
+        maxStripHeightLimit: ReceiptRasterRenderer.maxStripHeight,
+      );
+
+      // Compact BLE mode aggressively skips white runs >= 4px via ESC J,
+      // producing fewer total bytes than SPP continuous strips.
+      expect(_totalBytes(bleStrips), lessThan(_totalBytes(sppStrips)));
     },
   );
 
@@ -132,7 +167,10 @@ void main() {
         });
       });
 
-      _assertValidRasterStrips(strips!);
+      _assertValidRasterStrips(
+        strips!,
+        maxStripHeightLimit: ReceiptRasterRenderer.maxSppStripHeight,
+      );
     },
   );
 
@@ -154,10 +192,16 @@ Paracetamol 500mg
 ''';
 
       final strips = await tester.runAsync(() async {
-        return ReceiptRasterRenderer.renderTaggedTextToStrips(legacyText);
+        return ReceiptRasterRenderer.renderTaggedTextToStrips(
+          legacyText,
+          compactBleMode: true,
+        );
       });
 
-      _assertValidRasterStrips(strips!);
+      _assertValidRasterStrips(
+        strips!,
+        maxStripHeightLimit: ReceiptRasterRenderer.maxStripHeight,
+      );
     },
   );
 }

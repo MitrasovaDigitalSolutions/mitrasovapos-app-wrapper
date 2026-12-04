@@ -1,83 +1,139 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+
+import 'classic_spp_service.dart';
+
+enum ActivePrinterTransport { none, classicSpp, ble }
 
 class BlePrinterDevice {
   final String id;
   final String name;
+  final String transport;
 
   BlePrinterDevice({
     required this.id,
     required this.name,
+    this.transport = 'ble',
   });
 
   Map<String, dynamic> toJson() {
     return {
       'id': id,
       'name': name,
-      'description': id,
+      'description': transport == 'spp'
+          ? '$id (Classic Fast)'
+          : '$id (BLE)',
     };
   }
 }
 
 class BlePrinterService {
+  final ClassicSppService _sppService = ClassicSppService();
+
+  ActivePrinterTransport _activeTransport = ActivePrinterTransport.none;
+  String? _connectedId;
   BluetoothDevice? _device;
   BluetoothCharacteristic? _writeCharacteristic;
 
-  bool get isConnected =>
-      _device != null &&
-      _device!.isConnected &&
-      _writeCharacteristic != null;
+  ActivePrinterTransport get activeTransport => _activeTransport;
 
-  Future<void> ensureConnected(
+  bool get isConnected {
+    if (_activeTransport == ActivePrinterTransport.classicSpp) {
+      return _connectedId != null;
+    }
+    if (_activeTransport == ActivePrinterTransport.ble) {
+      return _device != null &&
+          _device!.isConnected &&
+          _writeCharacteristic != null;
+    }
+    return false;
+  }
+
+  Future<ActivePrinterTransport> ensureConnected(
     String deviceId,
   ) async {
-    if (_device?.remoteId.str == deviceId &&
+    final normalizedId = deviceId.trim();
+
+    if (_activeTransport == ActivePrinterTransport.classicSpp &&
+        _connectedId != null &&
+        _connectedId!.toUpperCase() == normalizedId.toUpperCase()) {
+      final stillAlive = await _sppService.isConnected(normalizedId);
+      if (stillAlive) {
+        return ActivePrinterTransport.classicSpp;
+      }
+    }
+
+    if (_activeTransport == ActivePrinterTransport.ble &&
+        _device?.remoteId.str.toUpperCase() == normalizedId.toUpperCase() &&
         _device!.isConnected &&
         _writeCharacteristic != null) {
-      return;
+      return ActivePrinterTransport.ble;
     }
 
     await disconnect();
-    await connect(deviceId);
+    await connect(normalizedId);
+    return _activeTransport;
+  }
+
+  String? _macPrefix5(String mac) {
+    final upper = mac.trim().toUpperCase();
+    return upper.length >= 14 ? upper.substring(0, 14) : null;
   }
 
   Future<List<BlePrinterDevice>> scan({
-    Duration timeout =
-        const Duration(seconds: 5),
+    Duration timeout = const Duration(seconds: 3),
   }) async {
-    final List<BlePrinterDevice> printers =
-        [];
+    final List<BlePrinterDevice> printers = [];
+    final Set<String> seenIds = {};
+    final List<BlePrinterDevice> bondedClassic = [];
 
-    final Map<String, BluetoothDevice>
-        devices = {};
-    final Map<String, String>
-        deviceNames = {};
+    // 1. Ambil daftar printer Bluetooth Classic yang sudah dipair (tercepat & paling stabil)
+    final bondedRaw = await _sppService.getBondedPrinters();
+    for (final item in bondedRaw) {
+      final id = item['id']?.toString().trim() ?? '';
+      final name = item['name']?.toString().trim() ?? 'Bluetooth Printer';
+      if (id.isEmpty) continue;
+      final upperId = id.toUpperCase();
+      if (seenIds.add(upperId)) {
+        final dev = BlePrinterDevice(id: id, name: name, transport: 'spp');
+        bondedClassic.add(dev);
+        printers.add(dev);
+      }
+    }
 
-    final subscription =
-        FlutterBluePlus.scanResults.listen(
+    // 2. Scan BLE sebagai tambahan/fallback jika printer belum dipair atau murni BLE
+    final Map<String, BluetoothDevice> devices = {};
+    final Map<String, String> deviceNames = {};
+
+    final adapterState = await FlutterBluePlus.adapterState.first;
+    if (adapterState != BluetoothAdapterState.on) {
+      if (printers.isNotEmpty) {
+        return printers;
+      }
+      throw Exception(
+        'Bluetooth HP belum aktif. Silakan nyalakan Bluetooth terlebih dahulu.',
+      );
+    }
+
+    final subscription = FlutterBluePlus.scanResults.listen(
       (results) {
         for (final result in results) {
           final device = result.device;
 
-          final name = result
-                  .advertisementData
-                  .advName
-                  .isNotEmpty
-              ? result
-                  .advertisementData
-                  .advName
+          final name = result.advertisementData.advName.isNotEmpty
+              ? result.advertisementData.advName
               : device.platformName;
 
           if (name.isEmpty) {
             continue;
           }
 
-          devices[
-              device.remoteId.str] = device;
-          deviceNames[
-              device.remoteId.str] = name;
+          devices[device.remoteId.str] = device;
+          deviceNames[device.remoteId.str] = name;
         }
       },
     );
@@ -96,16 +152,32 @@ class BlePrinterService {
     }
 
     for (final device in devices.values) {
-      final name =
-          deviceNames[device.remoteId.str] ??
-              device.platformName;
+      final upperId = device.remoteId.str.toUpperCase();
+      if (seenIds.contains(upperId)) {
+        continue;
+      }
 
+      final name = deviceNames[device.remoteId.str] ?? device.platformName;
+      final displayName = name.isNotEmpty ? name : 'Unknown BLE Device';
+      final blePrefix = _macPrefix5(upperId);
+
+      // Hindari duplikasi entri BLE dari printer dual-mode yang sudah ada versi Classic-nya
+      final bool isDuplicateDualMode = blePrefix != null &&
+          bondedClassic.any(
+            (b) =>
+                _macPrefix5(b.id) == blePrefix &&
+                b.name.trim().toLowerCase() == displayName.trim().toLowerCase(),
+          );
+      if (isDuplicateDualMode) {
+        continue;
+      }
+
+      seenIds.add(upperId);
       printers.add(
         BlePrinterDevice(
           id: device.remoteId.str,
-          name: name.isNotEmpty
-              ? name
-              : 'Unknown BLE Device',
+          name: displayName,
+          transport: 'ble',
         ),
       );
     }
@@ -129,8 +201,7 @@ class BlePrinterService {
   Future<void> connect(
     String deviceId,
   ) async {
-    final adapterState =
-        await FlutterBluePlus.adapterState.first;
+    final adapterState = await FlutterBluePlus.adapterState.first;
     if (adapterState != BluetoothAdapterState.on) {
       throw Exception(
         'Bluetooth HP belum aktif. Silakan nyalakan Bluetooth terlebih dahulu.',
@@ -141,8 +212,23 @@ class BlePrinterService {
       await FlutterBluePlus.stopScan();
     }
 
-    final device =
-        BluetoothDevice.fromId(
+    // Prioritaskan jalur Bluetooth Classic SPP (jauh lebih cepat & tidak terbatasi paket 20 byte)
+    if (Platform.isAndroid) {
+      final sppConnected = await _sppService.connect(deviceId);
+      if (sppConnected) {
+        _activeTransport = ActivePrinterTransport.classicSpp;
+        _connectedId = deviceId;
+        print('Printer connected via Classic SPP => $deviceId');
+        return;
+      }
+    }
+
+    // Fallback ke BLE yang sudah dioptimalkan
+    await _connectBle(deviceId);
+  }
+
+  Future<void> _connectBle(String deviceId) async {
+    final device = BluetoothDevice.fromId(
       deviceId,
     );
 
@@ -169,14 +255,14 @@ class BlePrinterService {
       }
 
       await Future.delayed(
-        const Duration(milliseconds: 300),
+        const Duration(milliseconds: 200),
       );
 
       await _connectOnce(device);
     }
 
     await Future.delayed(
-      const Duration(milliseconds: 300),
+      const Duration(milliseconds: 120),
     );
 
     if (!device.isConnected) {
@@ -191,41 +277,35 @@ class BlePrinterService {
       'BLE connected => ${device.remoteId.str}',
     );
 
-    final services =
-        await device.discoverServices();
+    final services = await device.discoverServices();
 
     print(
       'BLE services found: ${services.length}',
     );
 
-    BluetoothCharacteristic?
-        writable;
+    if (Platform.isAndroid) {
+      try {
+        await device.requestConnectionPriority(
+          connectionPriorityRequest: ConnectionPriority.high,
+        );
+      } catch (_) {}
+    }
+
+    BluetoothCharacteristic? preferredFast;
+    BluetoothCharacteristic? fallbackWrite;
 
     for (final service in services) {
-      print(
-        'SERVICE => ${service.uuid}',
-      );
-
-      for (final characteristic
-          in service.characteristics) {
-        print(
-          '  CHARACTERISTIC => '
-          '${characteristic.uuid} '
-          'read=${characteristic.properties.read} '
-          'write=${characteristic.properties.write} '
-          'writeWithoutResponse=${characteristic.properties.writeWithoutResponse} '
-          'notify=${characteristic.properties.notify}',
-        );
-
-        if (writable == null &&
-            (characteristic
-                    .properties.write ||
-                characteristic.properties
-                    .writeWithoutResponse)) {
-          writable = characteristic;
+      for (final characteristic in service.characteristics) {
+        if (preferredFast == null &&
+            characteristic.properties.writeWithoutResponse) {
+          preferredFast = characteristic;
+        } else if (fallbackWrite == null && characteristic.properties.write) {
+          fallbackWrite = characteristic;
         }
       }
     }
+
+    final writable = preferredFast ?? fallbackWrite;
 
     if (writable == null) {
       await disconnect();
@@ -235,20 +315,27 @@ class BlePrinterService {
       );
     }
 
-    _writeCharacteristic =
-        writable;
+    _writeCharacteristic = writable;
+    _activeTransport = ActivePrinterTransport.ble;
+    _connectedId = deviceId;
 
     print(
-      'BLE WRITE CHARACTERISTIC => ${writable.uuid}',
+      'BLE WRITE CHARACTERISTIC => ${writable.uuid} '
+      '(writeWithoutResponse=${writable.properties.writeWithoutResponse})',
     );
 
-    // Beri waktu printer siap sebelum chunk pertama dikirim.
+    // Beri jeda singkat sebelum chunk pertama dikirim.
     await Future.delayed(
-      const Duration(milliseconds: 300),
+      const Duration(milliseconds: 100),
     );
   }
 
   Future<void> disconnect() async {
+    _activeTransport = ActivePrinterTransport.none;
+    _connectedId = null;
+
+    await _sppService.disconnect();
+
     final device = _device;
 
     _writeCharacteristic = null;
@@ -259,7 +346,7 @@ class BlePrinterService {
         await device.disconnect();
       } catch (_) {}
       await Future.delayed(
-        const Duration(milliseconds: 400),
+        const Duration(milliseconds: 250),
       );
     }
   }
@@ -361,18 +448,25 @@ class BlePrinterService {
     String text, {
     String? deviceId,
   }) async {
-    final characteristic =
-        _writeCharacteristic;
-
-    if (characteristic == null) {
-      throw Exception(
-        'Printer BLE belum terhubung',
-      );
-    }
-
     final bytes = _encodeStyledReceiptBytes(
       text,
     );
+
+    if (_activeTransport == ActivePrinterTransport.classicSpp) {
+      await _sppService.writeBytes(
+        Uint8List.fromList(bytes),
+        address: deviceId ?? _connectedId,
+      );
+      return;
+    }
+
+    final characteristic = _writeCharacteristic;
+
+    if (characteristic == null) {
+      throw Exception(
+        'Printer belum terhubung',
+      );
+    }
 
     print(
       'BLE print text bytes=${bytes.length}',
@@ -395,8 +489,15 @@ class BlePrinterService {
       await disconnect();
       await connect(deviceId);
 
-      final retryCharacteristic =
-          _writeCharacteristic;
+      if (_activeTransport == ActivePrinterTransport.classicSpp) {
+        await _sppService.writeBytes(
+          Uint8List.fromList(bytes),
+          address: deviceId,
+        );
+        return;
+      }
+
+      final retryCharacteristic = _writeCharacteristic;
       if (retryCharacteristic == null) {
         rethrow;
       }
@@ -408,24 +509,50 @@ class BlePrinterService {
     }
   }
 
+  Uint8List _packRasterJobBytes(List<List<int>> strips) {
+    final builder = BytesBuilder(copy: false);
+    builder.add(const [0x1B, 0x40, 0x1B, 0x61, 0x00]);
+    for (final strip in strips) {
+      if (strip.isNotEmpty) {
+        builder.add(strip);
+      }
+    }
+    builder.add(const [0x1B, 0x64, 0x04, 0x0A]);
+    return builder.takeBytes();
+  }
+
   Future<void> printRasterStrips(
     List<List<int>> strips, {
     String? deviceId,
   }) async {
-    final characteristic = _writeCharacteristic;
-
-    if (characteristic == null) {
-      throw Exception(
-        'Printer BLE belum terhubung',
-      );
-    }
-
     if (strips.isEmpty) {
       return;
     }
 
+    // 1. Jalur utama: Classic SPP (kecepatan penuh ~1 detik per struk)
+    if (_activeTransport == ActivePrinterTransport.classicSpp) {
+      final packed = _packRasterJobBytes(strips);
+      print(
+        'Classic SPP raster print bytes=${packed.length}, strips=${strips.length}',
+      );
+      await _sppService.writeBytes(
+        packed,
+        address: deviceId ?? _connectedId,
+      );
+      return;
+    }
+
+    // 2. Jalur cadangan: BLE yang dioptimalkan
+    final characteristic = _writeCharacteristic;
+
+    if (characteristic == null) {
+      throw Exception(
+        'Printer belum terhubung',
+      );
+    }
+
     try {
-      await _sendRasterJob(
+      await _sendBleRasterJob(
         characteristic,
         strips,
       );
@@ -441,41 +568,49 @@ class BlePrinterService {
       await disconnect();
       await connect(deviceId);
 
+      if (_activeTransport == ActivePrinterTransport.classicSpp) {
+        final packed = _packRasterJobBytes(strips);
+        await _sppService.writeBytes(
+          packed,
+          address: deviceId,
+        );
+        return;
+      }
+
       final retryCharacteristic = _writeCharacteristic;
       if (retryCharacteristic == null) {
         rethrow;
       }
 
-      await _sendRasterJob(
+      await _sendBleRasterJob(
         retryCharacteristic,
         strips,
       );
     }
   }
 
-  Future<void> _sendRasterJob(
+  Future<void> _sendBleRasterJob(
     BluetoothCharacteristic characteristic,
     List<List<int>> strips,
   ) async {
-    final bool withoutResponse =
-        characteristic.properties.writeWithoutResponse &&
-        !characteristic.properties.write;
+    final bool withoutResponse = characteristic.properties.writeWithoutResponse;
 
     // Reset & set left align sebelum mengirim strip raster GS v 0
     await _writeBytes(
       characteristic,
       const [0x1B, 0x40, 0x1B, 0x61, 0x00],
-      withoutResponseDelayMs: 10,
+      paceDelayMs: 4,
     );
-    await Future.delayed(const Duration(milliseconds: 30));
+    await Future.delayed(const Duration(milliseconds: 20));
 
-    final int interStripDelay = withoutResponse ? 35 : 15;
+    final int interStripDelay = withoutResponse ? 12 : 8;
     for (final strip in strips) {
       if (strip.isEmpty) continue;
       await _writeBytes(
         characteristic,
         strip,
-        withoutResponseDelayMs: 10,
+        paceDelayMs: 4,
+        paceEveryChunks: 3,
       );
       await Future.delayed(Duration(milliseconds: interStripDelay));
     }
@@ -484,61 +619,48 @@ class BlePrinterService {
     await _writeBytes(
       characteristic,
       const [0x1B, 0x64, 0x04, 0x0A],
-      withoutResponseDelayMs: 10,
+      paceDelayMs: 4,
     );
   }
 
   Future<void> _writeBytes(
     BluetoothCharacteristic characteristic,
     List<int> bytes, {
-    int withoutResponseDelayMs = 15,
+    int paceDelayMs = 4,
+    int paceEveryChunks = 3,
   }) async {
     final int mtu = _device?.mtuNow ?? 23;
-  
+
     final int chunkSize = min(
       500,
       max(20, mtu - 3),
     );
-  
-    print(
-      'BLE write bytes=${bytes.length}, '
-      'mtu=$mtu, '
-      'chunkSize=$chunkSize',
-    );
-  
-    final bool withoutResponse =
-        characteristic.properties.writeWithoutResponse &&
-        !characteristic.properties.write;
 
-    for (
-      int offset = 0;
-      offset < bytes.length;
-      offset += chunkSize
-    ) {
+    final bool withoutResponse = characteristic.properties.writeWithoutResponse;
+
+    int chunkIndex = 0;
+    for (int offset = 0; offset < bytes.length; offset += chunkSize) {
       final int end = min(
         offset + chunkSize,
         bytes.length,
       );
-  
+
       final chunk = bytes.sublist(
         offset,
         end,
       );
-  
-      print(
-        'BLE write chunk: '
-        '$offset-$end '
-        '(${chunk.length} bytes)',
-      );
-  
+
       await characteristic.write(
         chunk,
         withoutResponse: withoutResponse,
       );
 
-      if (withoutResponse && end < bytes.length) {
+      chunkIndex++;
+      if (withoutResponse &&
+          end < bytes.length &&
+          chunkIndex % paceEveryChunks == 0) {
         await Future.delayed(
-          Duration(milliseconds: withoutResponseDelayMs),
+          Duration(milliseconds: paceDelayMs),
         );
       }
     }

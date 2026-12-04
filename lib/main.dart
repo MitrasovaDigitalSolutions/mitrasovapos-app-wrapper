@@ -388,19 +388,22 @@ class _WebViewPageState
         'PRINT PRINTER => "$printer"',
       );
 
-      // Connect / pindah printer kalau device berubah.
-      await _printerService.ensureConnected(
+      // Connect / pindah printer kalau device berubah dan deteksi jalur tercepat.
+      final ActivePrinterTransport transport =
+          await _printerService.ensureConnected(
         printer,
       );
+      final bool compactBleMode = transport == ActivePrinterTransport.ble;
 
       if (hasStructuredReceipt) {
         final strips =
             await ReceiptRasterRenderer.renderPayloadToStrips(
           Map<String, dynamic>.from(receiptData),
+          compactBleMode: compactBleMode,
         );
 
         debugPrint(
-          'BLE raster print (structured): strips=${strips.length}',
+          'Printer raster (${transport.name}): strips=${strips.length}',
         );
 
         await _printerService.printRasterStrips(
@@ -416,10 +419,11 @@ class _WebViewPageState
         final strips =
             await ReceiptRasterRenderer.renderTaggedTextToStrips(
           plainText,
+          compactBleMode: compactBleMode,
         );
 
         debugPrint(
-          'BLE raster print (tagged text): strips=${strips.length}',
+          'Printer raster tagged (${transport.name}): strips=${strips.length}',
         );
 
         await _printerService.printRasterStrips(
