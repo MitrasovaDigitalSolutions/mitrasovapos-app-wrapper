@@ -298,21 +298,21 @@ class BlePrinterService {
       } catch (_) {}
     }
 
-    BluetoothCharacteristic? preferredFast;
-    BluetoothCharacteristic? fallbackWrite;
+    BluetoothCharacteristic? preferredReliable;
+    BluetoothCharacteristic? fallbackFast;
 
     for (final service in services) {
       for (final characteristic in service.characteristics) {
-        if (preferredFast == null &&
+        if (preferredReliable == null && characteristic.properties.write) {
+          preferredReliable = characteristic;
+        } else if (fallbackFast == null &&
             characteristic.properties.writeWithoutResponse) {
-          preferredFast = characteristic;
-        } else if (fallbackWrite == null && characteristic.properties.write) {
-          fallbackWrite = characteristic;
+          fallbackFast = characteristic;
         }
       }
     }
 
-    final writable = preferredFast ?? fallbackWrite;
+    final writable = preferredReliable ?? fallbackFast;
 
     if (writable == null) {
       await disconnect();
@@ -328,7 +328,7 @@ class BlePrinterService {
 
     print(
       'BLE WRITE CHARACTERISTIC => ${writable.uuid} '
-      '(writeWithoutResponse=${writable.properties.writeWithoutResponse})',
+      '(write=${writable.properties.write}, writeWithoutResponse=${writable.properties.writeWithoutResponse})',
     );
 
     // Beri jeda stabilisasi sebelum chunk pertama dikirim.
@@ -516,6 +516,86 @@ class BlePrinterService {
     }
   }
 
+  Future<void> printRawBytes(
+    Uint8List bytes, {
+    String? deviceId,
+  }) async {
+    if (bytes.isEmpty) {
+      return;
+    }
+
+    if (_activeTransport == ActivePrinterTransport.classicSpp) {
+      await _sppService.writeBytes(
+        bytes,
+        address: deviceId ?? _connectedId,
+      );
+      return;
+    }
+
+    final characteristic = _writeCharacteristic;
+
+    if (characteristic == null) {
+      throw Exception(
+        'Printer belum terhubung',
+      );
+    }
+
+    try {
+      await _sendBleRawBytes(characteristic, bytes);
+    } catch (e) {
+      if (deviceId == null || deviceId.isEmpty) {
+        rethrow;
+      }
+
+      print(
+        'BLE raw write failed ($e), retrying reconnect => $deviceId',
+      );
+
+      await disconnect();
+      await connect(deviceId);
+
+      if (_activeTransport == ActivePrinterTransport.classicSpp) {
+        await _sppService.writeBytes(
+          bytes,
+          address: deviceId,
+        );
+        return;
+      }
+
+      final retryCharacteristic = _writeCharacteristic;
+      if (retryCharacteristic == null) {
+        rethrow;
+      }
+
+      await _sendBleRawBytes(retryCharacteristic, bytes);
+    }
+  }
+
+  Future<void> _sendBleRawBytes(
+    BluetoothCharacteristic characteristic,
+    Uint8List bytes,
+  ) async {
+    // Jika diawali ESC @ (0x1B 0x40), kirim dulu + jeda 60ms agar reset selesai bersih
+    if (bytes.length > 2 && bytes[0] == 0x1B && bytes[1] == 0x40) {
+      await _writeBytes(characteristic, const [0x1B, 0x40], paceDelayMs: 12);
+      await Future.delayed(const Duration(milliseconds: 60));
+      await _writeBytes(
+        characteristic,
+        bytes.sublist(2),
+        paceDelayMs: 12,
+        paceEveryChunks: 1,
+      );
+      return;
+    }
+
+    await _writeBytes(
+      characteristic,
+      bytes,
+      paceDelayMs: 12,
+      paceEveryChunks: 1,
+    );
+  }
+
   Future<void> printRasterStrips(
     List<List<int>> strips, {
     String? deviceId,
@@ -658,7 +738,10 @@ class BlePrinterService {
       max(20, mtu - 3),
     );
 
-    final bool withoutResponse = characteristic.properties.writeWithoutResponse;
+    // Gunakan mode Reliable Write (ACK) apabila didukung characteristic agar 0% packet loss.
+    final bool withoutResponse =
+        !characteristic.properties.write &&
+        characteristic.properties.writeWithoutResponse;
 
     int chunkIndex = 0;
     for (int offset = 0; offset < bytes.length; offset += chunkSize) {

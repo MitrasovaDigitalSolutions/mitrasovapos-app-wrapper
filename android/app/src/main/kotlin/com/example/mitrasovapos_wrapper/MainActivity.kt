@@ -377,21 +377,22 @@ class MainActivity : FlutterActivity() {
                 ?: throw IOException("OutputStream printer Classic SPP belum siap")
 
             var offset = 0
-            var sinceFlush = 0
+            // Jika diawali ESC @ (0x1B 0x40), pisahkan dulu dan beri jeda 60ms agar reset selesai bersih
+            if (bytes.size > 2 && bytes[0] == 0x1B.toByte() && bytes[1] == 0x40.toByte()) {
+                stream.write(bytes, 0, 2)
+                stream.flush()
+                try {
+                    Thread.sleep(60)
+                } catch (_: InterruptedException) {
+                }
+                offset = 2
+            }
+
+            val textChunkSize = 256
             while (offset < bytes.size) {
-                val len = minOf(WRITE_CHUNK_SIZE, bytes.size - offset)
+                val len = minOf(textChunkSize, bytes.size - offset)
                 stream.write(bytes, offset, len)
                 offset += len
-                sinceFlush += len
-
-                if (sinceFlush >= FLUSH_INTERVAL_BYTES && offset < bytes.size) {
-                    stream.flush()
-                    sinceFlush = 0
-                    try {
-                        Thread.sleep(5)
-                    } catch (_: InterruptedException) {
-                    }
-                }
             }
 
             stream.flush()

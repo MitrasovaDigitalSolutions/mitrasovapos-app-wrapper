@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'services/ble_printer_service.dart';
-import 'services/receipt_raster_renderer.dart';
+import 'services/escpos_text_formatter.dart';
 
 const String posUrl = String.fromEnvironment(
   'POS_URL',
@@ -388,8 +388,8 @@ class _WebViewPageState
         'PRINT PRINTER => "$printer"',
       );
 
-      // Kunci urutan cetak dengan mutex + gunakan strip aman <= 24 baris
-      // agar FIFO buffer 2KB printer tidak pernah overflow.
+      // Kunci urutan cetak dengan mutex lalu cetak Native ESC/POS Text 32-kolom
+      // (Pure 7-bit ASCII: cepat < 1 detik, 0% risiko huruf China).
       await _printerService.runExclusive(() async {
         final ActivePrinterTransport transport =
             await _printerService.ensureConnected(
@@ -397,18 +397,16 @@ class _WebViewPageState
         );
 
         if (hasStructuredReceipt) {
-          final strips =
-              await ReceiptRasterRenderer.renderPayloadToStrips(
+          final bytes = EscPosTextFormatter.formatPayload(
             Map<String, dynamic>.from(receiptData),
-            compactBleMode: true,
           );
 
           debugPrint(
-            'Printer raster (${transport.name}): strips=${strips.length}',
+            'ESC/POS text print (${transport.name}): bytes=${bytes.length}',
           );
 
-          await _printerService.printRasterStrips(
-            strips,
+          await _printerService.printRawBytes(
+            bytes,
             deviceId: printer,
           );
         } else {
@@ -417,18 +415,14 @@ class _WebViewPageState
               ? _htmlToPlainText(text)
               : text;
 
-          final strips =
-              await ReceiptRasterRenderer.renderTaggedTextToStrips(
-            plainText,
-            compactBleMode: true,
-          );
+          final bytes = EscPosTextFormatter.formatTaggedText(plainText);
 
           debugPrint(
-            'Printer raster tagged (${transport.name}): strips=${strips.length}',
+            'ESC/POS tagged print (${transport.name}): bytes=${bytes.length}',
           );
 
-          await _printerService.printRasterStrips(
-            strips,
+          await _printerService.printRawBytes(
+            bytes,
             deviceId: printer,
           );
         }
